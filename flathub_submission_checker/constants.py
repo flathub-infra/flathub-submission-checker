@@ -34,6 +34,16 @@ ADD_PREFIX_RE = re.compile(r"^add\s+", re.IGNORECASE)
 APPID_COMPONENT_RE = re.compile(r"^[A-Za-z_][\w\-]*$")
 FLATHUB_JSON_RE = re.compile(r".*/flathub\.json$")
 TOPLEVEL_MANIFEST_RE = re.compile(r"^[^/]+\.(ya?ml|json)$")
+GITHUB_REPO_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([\w.-]+)")
+
+UPSTREAM_COMMITS_PER_PAGE = 100
+UPSTREAM_COMMIT_PAGES = 5
+HISTORY_MIN_DAYS = 50
+HISTORY_RECENT_DAYS = 30
+HISTORY_RECENT_SHARE = 0.7
+HISTORY_QUIET_WINDOW_DAYS = (14, 90)
+HISTORY_MIN_QUIET_WEEKS = 2
+
 CHECKLIST_LINE_RE = re.compile(
     r"^[ \t]*[-+*][ \t]+\[([ xX])\][ \t]*(.+?)\s*$",
     re.MULTILINE,

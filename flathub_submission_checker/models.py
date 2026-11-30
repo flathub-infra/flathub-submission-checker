@@ -9,6 +9,7 @@ from flathub_submission_checker.constants import (
     BUILD_SUCCESS_COMMENT,
     MASTER_COMMIT_AUTHOR_EMAIL,
     MASTER_COMMIT_MESSAGE,
+    TOPLEVEL_MANIFEST_RE,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class RawLabel(Protocol):
 
 class RawFile(Protocol):
     filename: str
+    patch: str | None
 
 
 class RawPullRequest(Protocol):
@@ -37,6 +39,7 @@ class RawPullRequest(Protocol):
     body: str | None
     draft: bool
     created_at: datetime | None
+    user: Any
 
     def get_issue_comments(self) -> list[RawComment]: ...
     def get_files(self) -> list[RawFile]: ...
@@ -81,19 +84,26 @@ class PRContext:
     created_at: datetime | None
     comment_lines: list[str] = field(default_factory=list)
     has_master_commit: bool = False
+    author: str = ""
+    manifest_text: str = ""
 
     @classmethod
     def from_pull_request(cls, pr: RawPullRequest) -> "PRContext":
+        files = list(pr.get_files())
         ctx = cls(
             number=pr.number,
             title=pr.title or "",
             body=(pr.body or "").replace("\r", ""),
             is_draft=bool(pr.draft),
-            files=[f.filename for f in pr.get_files()],
+            files=[f.filename for f in files],
             labels={lbl.name for lbl in pr.get_labels()},
             created_at=pr.created_at,
             comment_lines=extract_bot_comment_lines(pr),
             has_master_commit=has_master_commit(pr),
+            author=pr.user.login if pr.user else "",
+            manifest_text="\n".join(
+                f.patch or "" for f in files if TOPLEVEL_MANIFEST_RE.match(f.filename)
+            ),
         )
         logger.info(
             "Found PR details: PR #%s title=%r draft=%s files=%s labels=%s",

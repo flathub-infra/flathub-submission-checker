@@ -156,6 +156,7 @@ class FakeLabel:
 @dataclass
 class FakeFile:
     filename: str
+    patch: str | None = None
 
 
 @dataclass
@@ -169,6 +170,7 @@ class FakeRawPR:
     _files: list[FakeFile] = field(default_factory=list)
     _labels: list[FakeLabel] = field(default_factory=list)
     _commits: list[FakeRawCommit] = field(default_factory=list)
+    user: FakeUser = field(default_factory=lambda: FakeUser(login="submitter"))
 
     def get_issue_comments(self):
         return self._comments
@@ -217,6 +219,7 @@ def make_fake_raw_pr(
     labels: list[str] | None = None,
     commits: list[FakeRawCommit] | None = None,
     created_at: datetime | None = CHECKLIST_DATE,
+    patches: dict[str, str] | None = None,
 ) -> FakeRawPR:
     return FakeRawPR(
         number=number,
@@ -225,7 +228,10 @@ def make_fake_raw_pr(
         draft=draft,
         created_at=created_at,
         _comments=[FakeComment(body=c.body, user=c.user) for c in (comments or [])],
-        _files=[FakeFile(filename=f) for f in (files or VALID_FILES)],
+        _files=[
+            FakeFile(filename=f, patch=(patches or {}).get(f))
+            for f in (files or VALID_FILES)
+        ],
         _labels=[FakeLabel(name=n) for n in (labels or [])],
         _commits=commits or [],
     )
@@ -253,6 +259,7 @@ def make_client(
     client.close_pr.return_value = close_pr_ok
     client.has_human_reopened.return_value = False
     client.fetch_pr_numbers.return_value = pr_numbers if pr_numbers is not None else []
+    client.fetch_upstream_history.return_value = None
     return client
 
 

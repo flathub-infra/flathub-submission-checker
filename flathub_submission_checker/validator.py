@@ -12,11 +12,17 @@ from flathub_submission_checker.constants import (
     LABEL_LEAVE_OPEN,
     LABEL_PR_CHECK_BLOCKED,
     LABEL_REVIEWED_WAITING,
+    LABEL_TOO_NEW,
     LABEL_WORK_IN_PROGRESS,
     REVIEW_COMMENT_PARTIAL,
     SPAM_CLOSE_COMMENT,
 )
 from flathub_submission_checker.github_client import GitHubClient, ReviewState
+from flathub_submission_checker.history import (
+    HistoryHint,
+    assess_history,
+    find_upstream_repo,
+)
 from flathub_submission_checker.models import PRContext
 from flathub_submission_checker.parsing import get_appid_from_pr_title, parse_checklist
 from flathub_submission_checker.validation import (
@@ -166,6 +172,7 @@ class PRValidator:
         self.client = client
         self.gh_repo = gh_repo
         self.updated_since = datetime.now(UTC) - timedelta(days=2)
+        self.history_hints: list[tuple[int, HistoryHint]] = []
 
     def fetch_filtered_prs(self, is_draft: bool) -> list[int] | None:
         matched = self.client.fetch_pr_numbers(
@@ -266,6 +273,24 @@ class PRValidator:
             return False
         return True
 
+    def record_history_hint(self, ctx: PRContext, appid: str | None) -> None:
+        if appid is None or ctx.created_at is None or ctx.has_any_label(LABEL_TOO_NEW):
+            return
+        repo = find_upstream_repo(ctx.manifest_text, ctx.author, appid)
+        if repo is None:
+            logger.info("No GitHub upstream found for PR #%s", ctx.number)
+            return
+        history = self.client.fetch_upstream_history(repo, ctx.created_at)
+        if history is None:
+            return
+        hint = assess_history(repo, history, ctx.author, ctx.created_at)
+        if hint is None:
+            logger.info("No upstream commits found for PR #%s in %s", ctx.number, repo)
+            return
+        logger.info("Development history for PR #%s: %s", ctx.number, hint)
+        if hint.flagged:
+            self.history_hints.append((ctx.number, hint))
+
     def validate_pr(self, pr_num: int) -> bool:
         raw_pr = self.client.fetch_pull_request(pr_num)
         if raw_pr is None:
@@ -301,6 +326,7 @@ class PRValidator:
                 return self.client.close_pr(ctx.number) and ok
 
         ok = True
+        self.record_history_hint(ctx, appid)
         if not ctx.is_draft:
             logger.info(
                 "PR #%s is not a draft, removing work-in-progress label", ctx.number

@@ -10,7 +10,10 @@ from flathub_submission_checker.constants import (
     BOT_LOGINS,
     LABEL_STALE,
     LABEL_TOO_NEW,
+    UPSTREAM_COMMIT_PAGES,
+    UPSTREAM_COMMITS_PER_PAGE,
 )
+from flathub_submission_checker.history import UpstreamHistory
 from flathub_submission_checker.models import RawPullRequest
 
 logger = logging.getLogger(__name__)
@@ -155,6 +158,9 @@ class GitHubClient(Protocol):
     def fetch_pull_request(self, pr_number: int) -> RawPullRequest | None: ...
     def fetch_review_state(self, pr_number: int) -> ReviewState | None: ...
     def has_human_reopened(self, pr_number: int) -> bool | None: ...
+    def fetch_upstream_history(
+        self, repo: str, until: datetime
+    ) -> UpstreamHistory | None: ...
 
 
 class PyGithubClient:
@@ -390,3 +396,43 @@ class PyGithubClient:
             )
             return None
         return False
+
+    def fetch_upstream_history(
+        self, repo: str, until: datetime
+    ) -> UpstreamHistory | None:
+        commits: list[tuple[datetime, str | None]] = []
+        try:
+            _, meta = self.gh.requester.requestJsonAndCheck("GET", f"/repos/{repo}")
+            created_at = parse_timestamp(meta["created_at"])
+            full_name = meta["full_name"]
+            for page in range(1, UPSTREAM_COMMIT_PAGES + 1):
+                _, batch = self.gh.requester.requestJsonAndCheck(
+                    "GET",
+                    f"/repos/{full_name}/commits",
+                    parameters={
+                        "until": until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "per_page": UPSTREAM_COMMITS_PER_PAGE,
+                        "page": page,
+                    },
+                )
+                for item in batch:
+                    date = parse_timestamp(item["commit"]["committer"]["date"])
+                    if date is not None:
+                        commits.append((date, (item.get("author") or {}).get("login")))
+                if len(batch) < UPSTREAM_COMMITS_PER_PAGE:
+                    break
+        except GITHUB_CALL_EXCEPTIONS as err:
+            logger.error("Failed to fetch upstream history for %s: %s", repo, err)
+            return None
+        except (KeyError, TypeError, AttributeError) as err:
+            logger.error("Unexpected upstream history response for %s: %s", repo, err)
+            return None
+
+        if created_at is None:
+            logger.error("Missing creation date for upstream %s", repo)
+            return None
+        return UpstreamHistory(
+            created_at=created_at,
+            commits=commits,
+            truncated=len(commits) >= UPSTREAM_COMMIT_PAGES * UPSTREAM_COMMITS_PER_PAGE,
+        )

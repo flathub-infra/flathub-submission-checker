@@ -6,6 +6,7 @@ from github.GithubException import GithubException
 
 from flathub_submission_checker import __version__
 from flathub_submission_checker.github_client import PyGithubClient
+from flathub_submission_checker.history import format_history_summary
 from flathub_submission_checker.validator import PRValidator
 
 logger = logging.getLogger(__name__)
@@ -57,8 +58,14 @@ def main() -> int:
         return 1
 
     validator = PRValidator(client, gh_repo)
+    ok = validator.run()
 
-    return 0 if validator.run() else 1
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path and validator.history_hints:
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write(format_history_summary(gh_repo, validator.history_hints))
+
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

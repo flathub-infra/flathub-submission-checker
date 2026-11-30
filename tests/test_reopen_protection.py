@@ -43,6 +43,7 @@ class FakeLabel:
 @dataclass
 class FakeFile:
     filename: str
+    patch: str | None = None
 
 
 @dataclass
@@ -55,6 +56,7 @@ class FakeRawPR:
     _comments: list[FakeComment] = field(default_factory=list)
     _files: list[FakeFile] = field(default_factory=list)
     _labels: list[FakeLabel] = field(default_factory=list)
+    user: FakeUser = field(default_factory=lambda: FakeUser(login="submitter"))
 
     def get_issue_comments(self):
         return self._comments
