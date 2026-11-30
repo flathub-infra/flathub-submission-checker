@@ -34,10 +34,21 @@ ADD_PREFIX_RE = re.compile(r"^add\s+", re.IGNORECASE)
 APPID_COMPONENT_RE = re.compile(r"^[A-Za-z_][\w\-]*$")
 FLATHUB_JSON_RE = re.compile(r".*/flathub\.json$")
 TOPLEVEL_MANIFEST_RE = re.compile(r"^[^/]+\.(ya?ml|json)$")
-GITHUB_REPO_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([\w.-]+)")
+GITLAB_HOSTS = frozenset(
+    {
+        "gitlab.com",
+        "gitlab.gnome.org",
+        "invent.kde.org",
+        "gitlab.freedesktop.org",
+        "salsa.debian.org",
+    }
+)
+FORGEJO_HOSTS = frozenset({"codeberg.org"})
+JSON_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
 
 UPSTREAM_COMMITS_PER_PAGE = 100
-UPSTREAM_COMMIT_PAGES = 5
+FORGEJO_COMMITS_PER_PAGE = 50
+UPSTREAM_COMMIT_LIMIT = 500
 HISTORY_MIN_DAYS = 50
 HISTORY_RECENT_DAYS = 30
 HISTORY_RECENT_SHARE = 0.7
@@ -165,6 +176,24 @@ SPAM_CLOSE_COMMENT = (
     "This pull request does not follow the submission guidelines "
     "and has been closed automatically. If this was done in error, please "
     "post a comment below instead of opening or reopening (new) PRs."
+)
+
+HISTORY_COMMENT_MARKER = "<!-- flathub-submission-checker:history-proof -->"
+HISTORY_COMMENT = (
+    "Flathub requires a meaningful history of development or existence, evidence of "
+    "real-world use, and a clear commitment to ongoing maintenance. The public "
+    "history of {repo} does not show this yet: {details}.\n\n"
+    "Please reply with links that show continued development over at least two "
+    "months, for example:\n\n"
+    "- an earlier repository, if the history was moved, squashed or imported\n"
+    "- releases or tags with dates spread over that period\n"
+    "- a store or download page with dated updates over that period, such as "
+    "itch.io devlogs\n\n"
+    "A recently created page, a single release, or an old prototype without recent "
+    "work does not show continued development. Do not rewrite or force-push the "
+    "repository history.\n\n"
+    "See the [development history requirements]"
+    f"({REQUIREMENTS_URL}#insufficient-development-history)."
 )
 
 COMMENT_FOOTER = (

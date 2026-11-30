@@ -5,6 +5,7 @@ from flathub_submission_checker.constants import (
     BUILD_START_COMMENT,
     BUILD_START_COMMENT_PARTIAL,
     COMMENT_FOOTER,
+    HISTORY_COMMENT_MARKER,
     LABEL_AWAITING_CHANGES,
     LABEL_AWAITING_REVIEW,
     LABEL_AWAITING_UPSTREAM,
@@ -21,6 +22,7 @@ from flathub_submission_checker.github_client import GitHubClient, ReviewState
 from flathub_submission_checker.history import (
     HistoryHint,
     assess_history,
+    build_history_comment,
     find_upstream_repo,
 )
 from flathub_submission_checker.models import PRContext
@@ -165,6 +167,7 @@ def should_promote_to_awaiting_review(ctx: PRContext, review: ReviewState) -> bo
 class PRValidator:
     CUTOFF_DATE = datetime(2025, 5, 25, tzinfo=UTC)
     AUTO_CLOSE_CUTOFF_DATE = datetime(2026, 9, 9, tzinfo=UTC)
+    HISTORY_COMMENT_CUTOFF_DATE = datetime(2026, 11, 30, 16, tzinfo=UTC)
     PR_LIST_LIMIT = 30
     PR_LIST_SCAN_LIMIT = 75
 
@@ -273,23 +276,33 @@ class PRValidator:
             return False
         return True
 
-    def record_history_hint(self, ctx: PRContext, appid: str | None) -> None:
-        if appid is None or ctx.created_at is None or ctx.has_any_label(LABEL_TOO_NEW):
-            return
-        repo = find_upstream_repo(ctx.manifest_text, ctx.author, appid)
+    def record_history_hint(self, ctx: PRContext, appid: str | None) -> bool:
+        if (
+            appid is None
+            or ctx.created_at is None
+            or ctx.has_any_label(LABEL_TOO_NEW)
+            or ctx.comment_contains(HISTORY_COMMENT_MARKER)
+        ):
+            return True
+        repo = find_upstream_repo(ctx.manifest_patches, appid)
         if repo is None:
-            logger.info("No GitHub upstream found for PR #%s", ctx.number)
-            return
+            logger.info("No supported upstream found for PR #%s", ctx.number)
+            return True
         history = self.client.fetch_upstream_history(repo, ctx.created_at)
         if history is None:
-            return
+            return True
         hint = assess_history(repo, history, ctx.author, ctx.created_at)
         if hint is None:
             logger.info("No upstream commits found for PR #%s in %s", ctx.number, repo)
-            return
+            return True
         logger.info("Development history for PR #%s: %s", ctx.number, hint)
-        if hint.flagged:
-            self.history_hints.append((ctx.number, hint))
+        if not hint.flagged:
+            return True
+        self.history_hints.append((ctx.number, hint))
+        if ctx.created_at < self.HISTORY_COMMENT_CUTOFF_DATE:
+            return True
+        logger.info("Posting development history comment on PR #%s", ctx.number)
+        return self._comment(ctx, build_history_comment(hint))
 
     def validate_pr(self, pr_num: int) -> bool:
         raw_pr = self.client.fetch_pull_request(pr_num)
@@ -325,8 +338,7 @@ class PRValidator:
                 ok = self._comment(ctx, SPAM_COMMENT)
                 return self.client.close_pr(ctx.number) and ok
 
-        ok = True
-        self.record_history_hint(ctx, appid)
+        ok = self.record_history_hint(ctx, appid)
         if not ctx.is_draft:
             logger.info(
                 "PR #%s is not a draft, removing work-in-progress label", ctx.number

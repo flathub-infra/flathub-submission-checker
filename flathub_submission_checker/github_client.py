@@ -1,30 +1,44 @@
+import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
+from http.client import HTTPException, HTTPSConnection
 from typing import Any, Protocol, cast
+from urllib.parse import quote, urlencode
 
 from github import Auth, Github
 from github.GithubException import GithubException
 
 from flathub_submission_checker.constants import (
     BOT_LOGINS,
+    FORGEJO_COMMITS_PER_PAGE,
+    FORGEJO_HOSTS,
+    GITLAB_HOSTS,
     LABEL_STALE,
     LABEL_TOO_NEW,
-    UPSTREAM_COMMIT_PAGES,
+    UPSTREAM_COMMIT_LIMIT,
     UPSTREAM_COMMITS_PER_PAGE,
 )
-from flathub_submission_checker.history import UpstreamHistory
+from flathub_submission_checker.history import Upstream, UpstreamHistory
 from flathub_submission_checker.models import RawPullRequest
 
 logger = logging.getLogger(__name__)
 
 GITHUB_CALL_EXCEPTIONS = GithubException
+UPSTREAM_CALL_EXCEPTIONS = (GithubException, HTTPException, OSError, ValueError)
 
 ISSUE_EVENTS_PER_PAGE = 100
 BOT_ACTOR_TYPE = "bot"
 HUMAN_ACTOR_TYPE = "user"
 BOT_LOGIN_SUFFIX = "[bot]"
 BOT_COMMAND_PREFIX = "bot,"
+UPSTREAM_USER_AGENT = "flathub-submission-checker"
+UPSTREAM_TIMEOUT = 30
+
+CommitPage = list[tuple[datetime | None, str | None]]
+CommitSource = tuple[Any, int, Callable[[int], CommitPage]]
 
 
 @dataclass(frozen=True)
@@ -142,6 +156,76 @@ def is_bot_actor(actor: dict[str, Any] | None) -> bool | None:
     return None
 
 
+def _stamp(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _get_json(host: str, path: str, params: dict[str, Any] | None = None) -> Any:
+    connection = HTTPSConnection(host, timeout=UPSTREAM_TIMEOUT)
+    try:
+        connection.request(
+            "GET",
+            f"{path}?{urlencode(params)}" if params else path,
+            headers={"Accept": "application/json", "User-Agent": UPSTREAM_USER_AGENT},
+        )
+        response = connection.getresponse()
+        if response.status != HTTPStatus.OK:
+            raise HTTPException(f"{response.status} {response.reason} for {path}")
+        return json.load(response)
+    finally:
+        connection.close()
+
+
+def _github_commits(batch: Any) -> CommitPage:
+    return [
+        (
+            parse_timestamp(item["commit"]["committer"]["date"]),
+            (item.get("author") or {}).get("login"),
+        )
+        for item in batch
+    ]
+
+
+def _gitlab_source(upstream: Upstream, until: datetime) -> CommitSource:
+    api = "/api/v4/projects"
+    project = _get_json(upstream.host, f"{api}/{quote(upstream.path, safe='')}")
+
+    def page(number: int) -> CommitPage:
+        batch = _get_json(
+            upstream.host,
+            f"{api}/{project['id']}/repository/commits",
+            {
+                "until": _stamp(until),
+                "per_page": UPSTREAM_COMMITS_PER_PAGE,
+                "page": number,
+            },
+        )
+        return [(parse_timestamp(item["committed_date"]), None) for item in batch]
+
+    return project["created_at"], UPSTREAM_COMMITS_PER_PAGE, page
+
+
+def _forgejo_source(upstream: Upstream) -> CommitSource:
+    repo = _get_json(upstream.host, f"/api/v1/repos/{upstream.path}")
+
+    def page(number: int) -> CommitPage:
+        return _github_commits(
+            _get_json(
+                upstream.host,
+                f"/api/v1/repos/{repo['full_name']}/commits",
+                {
+                    "limit": FORGEJO_COMMITS_PER_PAGE,
+                    "page": number,
+                    "stat": "false",
+                    "verification": "false",
+                    "files": "false",
+                },
+            )
+        )
+
+    return repo["created_at"], FORGEJO_COMMITS_PER_PAGE, page
+
+
 class GitHubClient(Protocol):
     def add_labels(self, pr_number: int, *labels: str) -> bool: ...
     def remove_labels(self, pr_number: int, *labels: str) -> bool: ...
@@ -159,7 +243,7 @@ class GitHubClient(Protocol):
     def fetch_review_state(self, pr_number: int) -> ReviewState | None: ...
     def has_human_reopened(self, pr_number: int) -> bool | None: ...
     def fetch_upstream_history(
-        self, repo: str, until: datetime
+        self, upstream: Upstream, until: datetime
     ) -> UpstreamHistory | None: ...
 
 
@@ -397,42 +481,62 @@ class PyGithubClient:
             return None
         return False
 
+    def _github_source(self, upstream: Upstream, until: datetime) -> CommitSource:
+        _, meta = self.gh.requester.requestJsonAndCheck(
+            "GET", f"/repos/{upstream.path}"
+        )
+
+        def page(number: int) -> CommitPage:
+            _, batch = self.gh.requester.requestJsonAndCheck(
+                "GET",
+                f"/repos/{meta['full_name']}/commits",
+                parameters={
+                    "until": _stamp(until),
+                    "per_page": UPSTREAM_COMMITS_PER_PAGE,
+                    "page": number,
+                },
+            )
+            return _github_commits(batch)
+
+        return meta["created_at"], UPSTREAM_COMMITS_PER_PAGE, page
+
     def fetch_upstream_history(
-        self, repo: str, until: datetime
+        self, upstream: Upstream, until: datetime
     ) -> UpstreamHistory | None:
         commits: list[tuple[datetime, str | None]] = []
+        truncated = True
         try:
-            _, meta = self.gh.requester.requestJsonAndCheck("GET", f"/repos/{repo}")
-            created_at = parse_timestamp(meta["created_at"])
-            full_name = meta["full_name"]
-            for page in range(1, UPSTREAM_COMMIT_PAGES + 1):
-                _, batch = self.gh.requester.requestJsonAndCheck(
-                    "GET",
-                    f"/repos/{full_name}/commits",
-                    parameters={
-                        "until": until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        "per_page": UPSTREAM_COMMITS_PER_PAGE,
-                        "page": page,
-                    },
-                )
-                for item in batch:
-                    date = parse_timestamp(item["commit"]["committer"]["date"])
-                    if date is not None:
-                        commits.append((date, (item.get("author") or {}).get("login")))
-                if len(batch) < UPSTREAM_COMMITS_PER_PAGE:
+            if upstream.host in GITLAB_HOSTS:
+                created, per_page, page = _gitlab_source(upstream, until)
+            elif upstream.host in FORGEJO_HOSTS:
+                created, per_page, page = _forgejo_source(upstream)
+            else:
+                created, per_page, page = self._github_source(upstream, until)
+            for number in range(1, UPSTREAM_COMMIT_LIMIT // per_page + 1):
+                batch = page(number)
+                commits += [
+                    (date, login)
+                    for date, login in batch
+                    if date is not None and date <= until
+                ]
+                if len(batch) < per_page:
+                    truncated = False
                     break
-        except GITHUB_CALL_EXCEPTIONS as err:
-            logger.error("Failed to fetch upstream history for %s: %s", repo, err)
+        except UPSTREAM_CALL_EXCEPTIONS as err:
+            logger.error(
+                "Failed to fetch upstream history for %s: %s", upstream.url, err
+            )
             return None
         except (KeyError, TypeError, AttributeError) as err:
-            logger.error("Unexpected upstream history response for %s: %s", repo, err)
+            logger.error(
+                "Unexpected upstream history response for %s: %s", upstream.url, err
+            )
             return None
 
+        created_at = parse_timestamp(created)
         if created_at is None:
-            logger.error("Missing creation date for upstream %s", repo)
+            logger.error("Missing creation date for upstream %s", upstream.url)
             return None
         return UpstreamHistory(
-            created_at=created_at,
-            commits=commits,
-            truncated=len(commits) >= UPSTREAM_COMMIT_PAGES * UPSTREAM_COMMITS_PER_PAGE,
+            created_at=created_at, commits=commits, truncated=truncated
         )

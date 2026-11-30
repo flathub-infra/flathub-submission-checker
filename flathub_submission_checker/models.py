@@ -85,7 +85,7 @@ class PRContext:
     comment_lines: list[str] = field(default_factory=list)
     has_master_commit: bool = False
     author: str = ""
-    manifest_text: str = ""
+    manifest_patches: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_pull_request(cls, pr: RawPullRequest) -> "PRContext":
@@ -101,9 +101,11 @@ class PRContext:
             comment_lines=extract_bot_comment_lines(pr),
             has_master_commit=has_master_commit(pr),
             author=pr.user.login if pr.user else "",
-            manifest_text="\n".join(
-                f.patch or "" for f in files if TOPLEVEL_MANIFEST_RE.match(f.filename)
-            ),
+            manifest_patches={
+                f.filename: f.patch or ""
+                for f in files
+                if TOPLEVEL_MANIFEST_RE.match(f.filename)
+            },
         )
         logger.info(
             "Found PR details: PR #%s title=%r draft=%s files=%s labels=%s",
