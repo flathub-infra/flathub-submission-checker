@@ -60,10 +60,8 @@ def main() -> int:
     validator = PRValidator(client, gh_repo)
     ok = validator.run()
 
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_path and validator.history_hints:
-        with open(summary_path, "a", encoding="utf-8") as summary:
-            summary.write(format_history_summary(gh_repo, validator.history_hints))
+    if validator.history_hints:
+        logger.info("\n%s", format_history_summary(gh_repo, validator.history_hints))
 
     return 0 if ok else 1
 
