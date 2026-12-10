@@ -161,8 +161,23 @@ def test_forgejo_history_drops_commits_after_opening(monkeypatch):
             ),
             False,
         ),
+        (
+            UpstreamHistory(
+                created_at=OPENED - timedelta(days=3650),
+                commits=history(*[d % 3 for d in range(500)]).commits,
+                truncated=True,
+            ),
+            False,
+        ),
     ],
-    ids=["new", "sustained", "burst-after-dormancy", "fresh-fork", "busy-truncated"],
+    ids=[
+        "new",
+        "sustained",
+        "burst-after-dormancy",
+        "fresh-fork",
+        "busy-truncated",
+        "short-truncated-sample",
+    ],
 )
 def test_assess_history(upstream, flagged):
     hint = assess_history(REPO, upstream, "submitter", OPENED)

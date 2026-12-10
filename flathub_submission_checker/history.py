@@ -42,6 +42,7 @@ class HistoryHint:
     first_commit_days: int
     recent_share: float
     quiet_weeks: int
+    partial: bool
 
     @property
     def young(self) -> bool:
@@ -50,7 +51,8 @@ class HistoryHint:
     @property
     def burst(self) -> bool:
         return (
-            self.recent_share >= HISTORY_RECENT_SHARE
+            not self.partial
+            and self.recent_share >= HISTORY_RECENT_SHARE
             and self.quiet_weeks < HISTORY_MIN_QUIET_WEEKS
         )
 
@@ -116,6 +118,8 @@ def assess_history(
         first_commit_days=(opened_at - first).days,
         recent_share=sum(age <= HISTORY_RECENT_DAYS for age in ages) / len(ages),
         quiet_weeks=len(quiet_weeks),
+        partial=history.truncated
+        and (opened_at - min(date for date, _ in history.commits)).days < quiet_end,
     )
 
 
