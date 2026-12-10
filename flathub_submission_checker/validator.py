@@ -315,6 +315,8 @@ class PRValidator:
 
         checklist = parse_checklist(ctx.body)
 
+        ok = self.record_history_hint(ctx, appid)
+
         spam_ret, spam_comments = is_considered_spam(
             checklist, ctx.files, ctx.body, ctx.labels, appid, ctx.created_at
         )
@@ -335,10 +337,9 @@ class PRValidator:
                 SPAM_COMMENT = (
                     f"{SPAM_CLOSE_COMMENT} Diagnostics: {' '.join(spam_comments)}"
                 )
-                ok = self._comment(ctx, SPAM_COMMENT)
+                ok = self._comment(ctx, SPAM_COMMENT) and ok
                 return self.client.close_pr(ctx.number) and ok
 
-        ok = self.record_history_hint(ctx, appid)
         if not ctx.is_draft:
             logger.info(
                 "PR #%s is not a draft, removing work-in-progress label", ctx.number

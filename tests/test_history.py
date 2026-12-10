@@ -227,6 +227,16 @@ class TestValidatorHistoryHint:
         assert all(LABEL_TOO_NEW not in labels for labels in labels_added)
         assert self._history_comments(client) == []
 
+    def test_spam_closed_pr_is_still_recorded(self):
+        client = self._client(opened=NEW_OPENED)
+        client.fetch_pull_request.return_value.body = ""
+        validator = PRValidator(client, "flathub/flathub")
+
+        assert validator.validate_pr(7378) is True
+        client.close_pr.assert_called_once_with(7378)
+        assert len(self._history_comments(client)) == 1
+        assert [number for number, _ in validator.history_hints] == [7378]
+
     def test_flagged_new_pr_gets_history_comment(self):
         client = self._client(opened=NEW_OPENED)
 
